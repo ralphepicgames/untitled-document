@@ -17629,8 +17629,14 @@ const _niggleRockIds = new Set(['18TI5Y9cORQbEw6AOb2sQHW-lUTUgSKMB']);
 function isLosslessPreferred() {
 return localStorage.getItem('goot_prefer_lossless') === 'true';
 }
+// Password locks (see the PASSWORD LOCKS script near the end of the file).
+function gootLockQS(id) { return window.GootLock ? window.GootLock.qs(id) : ''; }
+function gootLockClosed(id) { return !!(window.GootLock && window.GootLock.isClosed(id)); }
+function gootIsLocked(id) { return !!(window.GootLock && window.GootLock.isLocked(id)); }
 function streamUrl(id, extraParams = '') {
-if (_niggleRockIds.has(id)) {
+extraParams += gootLockQS(id);
+// Locked songs always go through the worker, which checks the unlock token.
+if (_niggleRockIds.has(id) && !gootIsLocked(id)) {
 return `${GOOT_LOCAL_DIRECT_BASE}/audio?id=${id}${extraParams}`;
 }
 return `${STREAMING_URL}?id=${id}${isLosslessPreferred() ? '&lossless=1' : ''}${extraParams}`;
@@ -17758,6 +17764,7 @@ return 'https://goot-audio-cache/' + trackId + (isLosslessPreferred() ? ':lossle
 }
 async function getClientCachedSrc(trackId) {
 try {
+if (gootIsLocked(trackId)) return null;
 if (_blobUrlsBlocked) return null;
 const key = _audioCacheKey(trackId);
 if (_clientAudioBlobUrls[key]) return _clientAudioBlobUrls[key];
@@ -17772,6 +17779,7 @@ return url;
 }
 async function saveTrackToClientCache(trackId) {
 try {
+if (gootIsLocked(trackId)) return;
 const key = _audioCacheKey(trackId);
 const cache = await caches.open(CLIENT_AUDIO_CACHE);
 if (await cache.match(key)) return;
@@ -19173,7 +19181,7 @@ if (buf && buf.byteLength > 0) { _doExtract(buf); return; }
 }
 } catch (_) {}
 }
-const res = await fetch(`${STREAMING_URL}?id=${trackId}`, {
+const res = await fetch(`${STREAMING_URL}?id=${trackId}${gootLockQS(trackId)}`, {
 mode: 'cors',
 credentials: 'omit',
 cache: 'default',
@@ -20347,6 +20355,8 @@ _syncGaplessPlayingUI();
 return true;
 }
 function _isYTOrDriveTrack(t) {
+// Closed locked tracks count as "can't preload" too.
+if (t && gootLockClosed(t.id)) return true;
 return !!(t && (t._isYT || t._isDriveVideo || (t.id && (t.id.startsWith('__yt__') || t.id.startsWith('__drv__')))));
 }
 setInterval(() => {
@@ -20361,7 +20371,7 @@ const timeLeft = activePlayer.duration - activePlayer.currentTime;
 if (timeLeft > GAPLESS_ARM_LEAD || timeLeft <= 0) return;
 const nextTrack = queue[qIndex + 1];
 if (!nextTrack || _isYTOrDriveTrack(nextTrack)) return;
-const expectedUrl = `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}`;
+const expectedUrl = `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}${gootLockQS(nextTrack.id)}`;
 const _preloadCached = _clientAudioBlobUrls[_audioCacheKey(nextTrack.id)] || null;
 const _preloadSrc = _preloadCached || expectedUrl;
 const hasCorrectNextTrack = nextPlayer.src === _preloadSrc || nextPlayer.src === expectedUrl;
@@ -20402,7 +20412,7 @@ if (audioCtx) {
 const _newGain = (newPlayer === player) ? player1GainNode : player2GainNode;
 if (_newGain) { _newGain.gain.cancelScheduledValues(audioCtx.currentTime); _newGain.gain.setValueAtTime(1, audioCtx.currentTime); }
 }
-const expectedSrc = `https://gootapimask.goot-api.workers.dev/?id=${track.id}`;
+const expectedSrc = `https://gootapimask.goot-api.workers.dev/?id=${track.id}${gootLockQS(track.id)}`;
 if (newPlayer.src !== expectedSrc) {
 newPlayer.src = expectedSrc;
 newPlayer.load();
@@ -25023,7 +25033,7 @@ for (let i = 0; i < stillUncachedTracks.length; i += parseBatchSize) {
 const parseBatch = stillUncachedTracks.slice(i, i + parseBatchSize);
 await Promise.all(parseBatch.map(async t => {
 try {
-const res = await fetch(`${STREAMING_URL}?id=${t.id}`, {
+const res = await fetch(`${STREAMING_URL}?id=${t.id}${gootLockQS(t.id)}`, {
 mode: 'cors',
 credentials: 'omit',
 cache: 'no-store',
@@ -27493,7 +27503,7 @@ async function prepareTrackAudio(trackId, meta, opts = {}) {
 const { mimeHint = '', fileName = '', lossless = false, forceFlac = false } = opts;
 const mimeParam = mimeHint ? `&mime=${encodeURIComponent(mimeHint)}` : '';
 const losslessParam = lossless ? '&lossless=1' : '';
-const audioRes = await fetch(`${STREAMING_URL}?id=${trackId}${mimeParam}${losslessParam}`);
+const audioRes = await fetch(`${STREAMING_URL}?id=${trackId}${mimeParam}${losslessParam}${gootLockQS(trackId)}`);
 if (!audioRes.ok) return null;
 const expectedAudioLen = parseInt(audioRes.headers.get('content-length') || '0', 10);
 let audioBuffer = await audioRes.arrayBuffer();
@@ -27520,7 +27530,7 @@ const redirectTarget = await checkTrackRedirect(trackId);
 if (redirectTarget) {
 redirectTargetId = redirectTarget;
 try {
-const origRes = await fetch(`${STREAMING_URL}?id=${trackId}&raw=1${mimeParam}`);
+const origRes = await fetch(`${STREAMING_URL}?id=${trackId}&raw=1${mimeParam}${gootLockQS(trackId)}`);
 if (origRes.ok) tagSourceBuffer = await origRes.arrayBuffer();
 } catch (e) {}
 }
@@ -29451,7 +29461,7 @@ if (lastfm) {
 lastfm.resetScrobbleState();
 lastfm.currentScrobbleTrackId = t.id;
 }
-const desiredUrl = STREAMING_URL + '?id=' + t.id;
+const desiredUrl = STREAMING_URL + '?id=' + t.id + gootLockQS(t.id);
 if (nextPlayer && nextPlayer.src && nextPlayer.src === desiredUrl && nextPlayer.readyState >= 1) {
 const prev = currentPlayer;
 currentPlayer = nextPlayer;
@@ -33714,7 +33724,7 @@ const _fileName = _fileEntry?.name || _fileEntry?.title || '';
 const title = meta.title || meta.name || _fileName || fileId;
 const artist = meta.artist || '';
 const art = meta.albumArt || getDriveVideoThumbnail(resolvedId);
-const streamUrl = STREAMING_URL + '?id=' + encodeURIComponent(resolvedId);
+const streamUrl = STREAMING_URL + '?id=' + encodeURIComponent(resolvedId) + gootLockQS(resolvedId);
 if (typeof _ytTeardown === 'function') _ytTeardown();
 const fakeId = '__drv__' + fileId;
 const fakeTrack = {
@@ -39396,7 +39406,7 @@ cancelCrossfade();
 let nextIndex = qIndex + 1;
 const nextTrack = queue[nextIndex];
 const _nextIsYTOrDrive = _isYTOrDriveTrack(nextTrack);
-const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}` : null;
+const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}${gootLockQS(nextTrack.id)}` : null;
 const _preloadCached = (nextTrack && !_nextIsYTOrDrive) ? (_clientAudioBlobUrls[_audioCacheKey(nextTrack.id)] || null) : null;
 const _preloadSrc = _preloadCached || expectedUrl;
 const hasCorrectNextTrack = nextPlayer.src === _preloadSrc || nextPlayer.src === expectedUrl;
@@ -39477,7 +39487,7 @@ cancelCrossfade();
 let nextIndex = qIndex + 1;
 const nextTrack = queue[nextIndex];
 const _nextIsYTOrDrive = _isYTOrDriveTrack(nextTrack);
-const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}` : null;
+const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}${gootLockQS(nextTrack.id)}` : null;
 const _preloadCached = (nextTrack && !_nextIsYTOrDrive) ? (_clientAudioBlobUrls[_audioCacheKey(nextTrack.id)] || null) : null;
 const _preloadSrc = _preloadCached || expectedUrl;
 const hasCorrectNextTrack = nextPlayer.src === _preloadSrc || nextPlayer.src === expectedUrl;
@@ -39690,7 +39700,7 @@ filterQueue('');
 }
 const nextTrack = queue[next];
 const _nextIsYTOrDrive = _isYTOrDriveTrack(nextTrack);
-const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}` : null;
+const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}${gootLockQS(nextTrack.id)}` : null;
 const hasPreloadedTrack = nextPlayer.src === expectedUrl;
 if (hasPreloadedTrack && nextTrack && !_nextIsYTOrDrive) {
 const _outgoingPlayer = currentPlayer; // = player, about to become nextPlayer below
@@ -39768,7 +39778,7 @@ filterQueue('');
 }
 const nextTrack = queue[next];
 const _nextIsYTOrDrive = _isYTOrDriveTrack(nextTrack);
-const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}` : null;
+const expectedUrl = (nextTrack && !_nextIsYTOrDrive) ? `https://gootapimask.goot-api.workers.dev/?id=${nextTrack.id}${gootLockQS(nextTrack.id)}` : null;
 const hasPreloadedTrack = nextPlayer.src === expectedUrl;
 if (hasPreloadedTrack && nextTrack && !_nextIsYTOrDrive) {
 const _outgoingPlayer2 = currentPlayer; // = player2, about to become nextPlayer below
@@ -40389,7 +40399,7 @@ title: track.title,
 artist: track.artist || album.artist || 'Unknown Artist',
 album: track.album || album.album || '',
 albumArt: track.thumbnailLink || album.albumArt || '',
-url: `${STREAMING_URL}?id=${track.id}`
+url: `${STREAMING_URL}?id=${track.id}${gootLockQS(track.id)}`
 };
 queue.push(queueItem);
 trackMetadata[track.id] = {
@@ -41981,7 +41991,7 @@ const title = (m.title || 'Unknown Track').replace(/[<>:"/\\|?*]/g, '_');
 const filename = `${artist} - ${title}.mp3`;
 showShareToast('Downloading track...');
 const a = document.createElement('a');
-a.href = `${STREAMING_URL}?id=${trackId}`;
+a.href = `${STREAMING_URL}?id=${trackId}${gootLockQS(trackId)}`;
 a.download = filename;
 a.style.display = 'none';
 document.body.appendChild(a);
@@ -41998,7 +42008,7 @@ for (const track of playlistTracks) {
 try {
 const trackId = track.id;
 const m = trackMetadata[trackId] || {};
-const url = `${STREAMING_URL}?id=${trackId}`;
+const url = `${STREAMING_URL}?id=${trackId}${gootLockQS(trackId)}`;
 const response = await fetch(url);
 if (!response.ok) {
 console.warn(`Failed to fetch track ${trackId}`);
@@ -45102,7 +45112,7 @@ player2.pause();
 player2.src = '';
 player2.currentTime = 0;
 player.pause();
-player.src = STREAMING_URL + '?id=' + encodeURIComponent(remoteTrack.id);
+player.src = STREAMING_URL + '?id=' + encodeURIComponent(remoteTrack.id) + gootLockQS(remoteTrack.id);
 player.load();
 updateNowPlayingWithData(queue[idx]);
 updateQueueActiveState(idx);
@@ -46238,7 +46248,7 @@ const artExt = (artMime || '').includes('png') ? 'png'
 artFile = `arts/${safeArtist} - ${safeTitle}.${artExt}`;
 zip.file(artFile, artData);
 }
-const audioResp = await fetch(`${STREAMING_URL}?id=${track.id}`);
+const audioResp = await fetch(`${STREAMING_URL}?id=${track.id}${gootLockQS(track.id)}`);
 if (!audioResp.ok) throw new Error('Audio fetch failed');
 const audioBlob = await audioResp.blob();
 const taggedBlob = await embedId3IntoMp3(audioBlob, {
@@ -52318,6 +52328,329 @@ function boot() {
     loadPresaves();
     document.addEventListener('visibilitychange', () => { if (!document.hidden) loadPresaves(); });
     setInterval(() => { if (!document.hidden) loadPresaves(); }, 5 * 60 * 1000);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+})();
+</script>
+<script>
+// ─────────────────────────────────────────────────────────────────────────
+// PASSWORD LOCKS -- an album and the songs in it need a password to play.
+//  • Everyone: locked songs show a padlock; playing one asks for the password.
+//    Unlocking lasts for this tab (up to 12 hours), or until "Lock now".
+//  • Metadata editing ON: set, change or remove an album's lock.
+// The server enforces the lock (see /lock/* in the worker's index.js).
+// ─────────────────────────────────────────────────────────────────────────
+(function () {
+'use strict';
+
+const ADMIN_KEY = 'penis';
+const LIST_KEY = 'goot_locks';
+const TOKEN_KEY = 'goot_lock_tokens';
+
+const read = (store, key, fallback) => { try { return JSON.parse(window[store].getItem(key)) || fallback; } catch (_) { return fallback; } };
+const write = (store, key, val) => { try { window[store].setItem(key, JSON.stringify(val)); } catch (_) {} };
+
+let _locks = read('localStorage', LIST_KEY, []);
+let _tokens = read('sessionStorage', TOKEN_KEY, {});
+let _byTrack = new Map();
+let _prompting = false;
+let _skipDir = 0;
+
+const note = (m) => { try { showNotification(m); } catch (_) {} };
+function reindex() {
+    _byTrack = new Map();
+    _locks.forEach(l => (l.trackIds || []).forEach(id => _byTrack.set(id, l)));
+}
+function isOpen(lock) {
+    const t = _tokens[lock.lockId];
+    return !!t && t.expiresAt > Date.now() && t.version === lock.version;
+}
+const lockOf = (id) => _byTrack.get(id) || null;
+const isClosed = (id) => { const l = lockOf(id); return !!l && !isOpen(l); };
+
+window.GootLock = {
+    isLocked: (id) => !!lockOf(id),
+    isClosed,
+    qs: (id) => { const l = lockOf(id); return l && isOpen(l) ? '&lt=' + encodeURIComponent(_tokens[l.lockId].token) : ''; }
+};
+
+async function api(path, body) {
+    const opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Key': ADMIN_KEY }, body: JSON.stringify(body) } : { cache: 'no-store' };
+    const r = await fetch(PLAYER_WORKER_URL + path, opts);
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || j.error) throw new Error((j && j.error) || 'Server error ' + r.status + ' (is the updated worker deployed?)');
+    return j;
+}
+
+async function refresh() {
+    try {
+        const j = await api('/lock/list');
+        if (!Array.isArray(j.locks)) return;
+        _locks = j.locks;
+        write('localStorage', LIST_KEY, _locks);
+    } catch (_) { /* offline or older worker: keep what we last knew */ }
+    changed();
+}
+
+// Everything that depends on lock state is rebuilt here.
+function changed() {
+    reindex();
+    paintRows();
+    enforce();
+    // Locked audio is never kept in this browser's cache.
+    _byTrack.forEach((_, id) => { try { _evictBadTrackCache(id); } catch (_) {} });
+    applyButtons();
+}
+
+function paintRows() {
+    let s = document.getElementById('glock-rows');
+    if (!s) { s = document.createElement('style'); s.id = 'glock-rows'; document.head.appendChild(s); }
+    const sel = [..._byTrack.keys()].filter(isClosed).map(id => `.song-row[data-track-id="${CSS.escape(id)}"]`);
+    s.textContent = sel.length ? `
+${sel.join(',')} { opacity:.5; }
+${sel.map(x => x + ' .song-row-title::before').join(',')} { content:"\\f023"; font-family:"Font Awesome 6 Free"; font-weight:900; font-size:.8em; margin-right:7px; }` : '';
+}
+
+// Stops anything already loaded that is no longer allowed to play.
+function enforce() {
+    const q = typeof queue !== 'undefined' ? queue : [];
+    const i = typeof qIndex !== 'undefined' ? qIndex : -1;
+    ['player', 'player2'].forEach(elId => {
+        const el = document.getElementById(elId);
+        const src = el && el.getAttribute('src');
+        if (!src) return;
+        let id = null;
+        if (src.startsWith('blob:')) id = q[el === currentPlayer ? i : i + 1]?.id;
+        else { try { id = new URL(src, location.href).searchParams.get('id'); } catch (_) {} }
+        if (id && isClosed(id)) {
+            try { if (typeof cancelCrossfade === 'function') cancelCrossfade(); } catch (_) {}
+            el.pause(); el.removeAttribute('src'); el.load();
+        }
+    });
+}
+
+function storeToken(lockId, j) {
+    _tokens[lockId] = { token: j.token, expiresAt: j.expiresAt, version: j.version };
+    write('sessionStorage', TOKEN_KEY, _tokens);
+}
+function relock(lockId) {
+    delete _tokens[lockId];
+    write('sessionStorage', TOKEN_KEY, _tokens);
+    changed();
+    note('🔒 Locked');
+}
+
+// ── Dialogs ──────────────────────────────────────────────────────────────
+function injectStyles() {
+    if (document.getElementById('glock-styles')) return;
+    const s = document.createElement('style');
+    s.id = 'glock-styles';
+    s.textContent = `
+.gl-ov { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:100000; display:flex; align-items:center; justify-content:center; padding:20px; }
+.gl-modal { background:var(--md-sys-color-surface,#1a1a1a); color:var(--md-sys-color-on-surface,#fff); border-radius:18px; padding:22px; width:100%; max-width:380px; max-height:90vh; overflow:auto; box-shadow:0 10px 40px rgba(0,0,0,.4); }
+.gl-modal h3 { margin:0 0 8px; font-size:18px; }
+.gl-modal p { margin:0 0 14px; font-size:13px; opacity:.75; line-height:1.5; }
+.gl-modal label { display:block; font-size:11px; font-weight:700; letter-spacing:.6px; text-transform:uppercase; opacity:.65; margin:0 0 5px; }
+.gl-input { width:100%; box-sizing:border-box; margin-bottom:12px; padding:10px 13px; border-radius:10px; border:1px solid color-mix(in srgb,var(--md-sys-color-primary) 30%,transparent); background:color-mix(in srgb,var(--md-sys-color-surface-variant) 60%,transparent); color:inherit; font:inherit; font-size:16px; outline:none; }
+.gl-input:focus { border-color:var(--md-sys-color-primary); }
+.gl-err { font-size:12px; min-height:1.4em; color:var(--md-sys-color-error,#ef4444); }
+.gl-btns { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:12px; }
+.gl-btn { padding:9px 15px; border-radius:10px; border:none; cursor:pointer; font:inherit; font-size:13px; font-weight:600; background:color-mix(in srgb,var(--md-sys-color-secondary-container) 85%,transparent); color:var(--md-sys-color-on-secondary-container); }
+.gl-btn.primary { background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary,#fff); }
+.gl-btn.danger { margin-right:auto; background:color-mix(in srgb,var(--md-sys-color-error-container) 75%,transparent); color:var(--md-sys-color-on-error-container); }
+.gl-btn:disabled { opacity:.5; cursor:wait; }`;
+    document.head.appendChild(s);
+}
+
+// fields: [{key, label, autocomplete}]   actions: [{label, kind, run(values)}]
+function dialog(title, text, fields, actions, onClose) {
+    injectStyles();
+    const ov = document.createElement('div'); ov.className = 'gl-ov';
+    const form = document.createElement('form'); form.className = 'gl-modal';
+    const h = document.createElement('h3'); h.textContent = title;
+    const p = document.createElement('p'); p.textContent = text;
+    form.append(h, p);
+    const inputs = {};
+    fields.forEach(f => {
+        const label = document.createElement('label'); label.textContent = f.label; label.htmlFor = 'gl-' + f.key;
+        const input = document.createElement('input');
+        input.id = 'gl-' + f.key; input.type = 'password'; input.className = 'gl-input'; input.autocomplete = f.autocomplete;
+        inputs[f.key] = input;
+        form.append(label, input);
+    });
+    const err = document.createElement('div'); err.className = 'gl-err'; err.setAttribute('role', 'alert');
+    const row = document.createElement('div'); row.className = 'gl-btns';
+    let closed = false, busy = false;
+    const close = () => { if (closed) return; closed = true; ov.remove(); if (onClose) onClose(); };
+    const runAction = async (a) => {
+        if (busy) return;
+        busy = true; err.textContent = '';
+        row.querySelectorAll('button').forEach(b => b.disabled = true);
+        try {
+            const values = {};
+            Object.keys(inputs).forEach(k => values[k] = inputs[k].value);
+            await a.run(values);
+            close();
+        } catch (e) { err.textContent = e.message; }
+        busy = false;
+        row.querySelectorAll('button').forEach(b => b.disabled = false);
+    };
+    const mk = (label, kind, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'gl-btn' + (kind ? ' ' + kind : ''); b.textContent = label; b.onclick = fn; row.appendChild(b); };
+    actions.filter(a => a.kind === 'danger').forEach(a => mk(a.label, a.kind, () => runAction(a)));
+    mk('Cancel', '', close);
+    actions.filter(a => a.kind !== 'danger').forEach(a => mk(a.label, a.kind, () => runAction(a)));
+    form.onsubmit = (e) => { e.preventDefault(); const a = actions.find(x => x.kind === 'primary'); if (a) runAction(a); };
+    const hidden = document.createElement('button'); hidden.type = 'submit'; hidden.hidden = true; // Enter key submits
+    form.append(err, row, hidden);
+    ov.appendChild(form);
+    ov.addEventListener('click', e => { e.stopPropagation(); if (e.target === ov) close(); });
+    ov.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') close(); });
+    document.body.appendChild(ov);
+    Object.values(inputs)[0]?.focus();
+}
+
+// Resolves true once unlocked, false if the person backs out.
+function askPassword(lock) {
+    if (_prompting) return Promise.resolve(false);
+    _prompting = true;
+    return new Promise(resolve => {
+        let ok = false;
+        dialog('Password required', `${lock.name ? '“' + lock.name + '”' : 'This album'} is locked.`,
+            [{ key: 'pw', label: 'Password', autocomplete: 'current-password' }],
+            [{ label: 'Unlock', kind: 'primary', run: async (v) => {
+                if (!v.pw) throw new Error('Enter the password.');
+                storeToken(lock.lockId, await api('/lock/unlock', { lockId: lock.lockId, password: v.pw }));
+                ok = true;
+                changed();
+                note('🔓 Unlocked');
+            } }],
+            () => { _prompting = false; resolve(ok); });
+    });
+}
+
+function openEditor(view) {
+    const lock = view.lock;
+    const done = async (msg) => { await refresh(); note(msg); };
+    const save = async (v) => {
+        if (v.pw !== v.pw2) throw new Error('The new passwords don’t match.');
+        if (lock && !v.current) throw new Error('Enter the current password.');
+        if (!lock && v.pw.length < 4) throw new Error('Password must be at least 4 characters.');
+        const j = await api('/lock/set', { lockId: lock?.lockId, folderId: view.folderId, name: view.name, trackIds: view.ids, password: v.pw, currentPassword: v.current });
+        // Lock straight away on this device too, so the result is visible.
+        delete _tokens[j.lockId];
+        write('sessionStorage', TOKEN_KEY, _tokens);
+        await done(lock ? '✅ Lock updated' : '🔒 Album locked');
+    };
+    if (!lock) {
+        dialog('Password lock', `“${view.name}” and its ${view.ids.length} song${view.ids.length === 1 ? '' : 's'} will need this password to play.`,
+            [{ key: 'pw', label: 'Password', autocomplete: 'new-password' }, { key: 'pw2', label: 'Confirm password', autocomplete: 'new-password' }],
+            [{ label: 'Lock album', kind: 'primary', run: save }]);
+        return;
+    }
+    const added = view.ids.filter(id => !lock.trackIds.includes(id)).length;
+    dialog('Edit lock', (added ? `${added} song${added === 1 ? ' here isn’t' : 's here aren’t'} locked yet. Saving adds ${added === 1 ? 'it' : 'them'}. ` : '') + 'Leave the new password blank to keep the current one.',
+        [{ key: 'current', label: 'Current password', autocomplete: 'current-password' }, { key: 'pw', label: 'New password (optional)', autocomplete: 'new-password' }, { key: 'pw2', label: 'Confirm new password', autocomplete: 'new-password' }],
+        [
+            { label: 'Remove lock', kind: 'danger', run: async (v) => {
+                if (!v.current) throw new Error('Enter the current password.');
+                await api('/lock/remove', { lockId: lock.lockId, password: v.current });
+                delete _tokens[lock.lockId];
+                write('sessionStorage', TOKEN_KEY, _tokens);
+                await done('🔓 Lock removed');
+            } },
+            { label: 'Save', kind: 'primary', run: save }
+        ]);
+}
+
+// ── Album view buttons ───────────────────────────────────────────────────
+function currentView() {
+    const ls = document.getElementById('library-screen');
+    if (!ls || !ls.classList.contains('album-view')) return null;
+    if (typeof currentAlbumView === 'undefined' || !currentAlbumView || typeof stack === 'undefined' || !stack.length) return null;
+    const folderId = stack[stack.length - 1].id;
+    if (currentAlbumView.folderId !== folderId) return null;
+    const ids = (currentAlbumView.tracks || []).map(t => t.id).filter(id => id && !id.startsWith('__'));
+    const lock = _locks.find(l => l.folderId === folderId) || ids.map(lockOf).find(Boolean) || null;
+    if (!ids.length && !lock) return null;
+    const title = document.getElementById('folderCoverTitle');
+    const name = (title?.querySelector('input')?.value || title?.textContent || stack[stack.length - 1].name || '').trim();
+    return { folderId, ids, lock, name };
+}
+
+function applyButtons() {
+    const actions = document.getElementById('folderCoverActions');
+    if (!actions) return;
+    const view = currentView();
+    const admin = typeof _metaEditEnabled !== 'undefined' && _metaEditEnabled;
+    const want = [];
+    if (view?.lock) want.push(isOpen(view.lock)
+        ? ['relock', 'fa-lock-open', 'Lock now', () => { const v = currentView(); if (v?.lock) relock(v.lock.lockId); }]
+        : ['unlock', 'fa-lock', 'Unlock', () => { const v = currentView(); if (v?.lock) askPassword(v.lock); }]);
+    if (view && admin) want.push(['edit', 'fa-key', view.lock ? 'Edit lock' : 'Password lock', () => { const v = currentView(); if (v) openEditor(v); }]);
+    const sig = want.map(w => w[0] + w[2]).join('|');
+    const have = [...actions.querySelectorAll('.gl-action')];
+    if (have.map(b => b.dataset.sig).join('|') === sig) return; // nothing to change
+    have.forEach(b => b.remove());
+    want.forEach(([key, icon, label, fn]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'm3-btn m3-btn-text album-cover-action-btn gl-action';
+        b.dataset.sig = key + label;
+        b.title = label;
+        b.innerHTML = `<i class="fa-solid ${icon}"></i><span>${label}</span>`;
+        b.onclick = fn;
+        actions.appendChild(b);
+    });
+}
+
+// ── Playback ─────────────────────────────────────────────────────────────
+function hookPlayback() {
+    const origPlay = window.play;
+    window.play = function (idxOrId) {
+        const q = typeof queue !== 'undefined' ? queue : [];
+        const t = typeof idxOrId === 'number' ? q[idxOrId] : null;
+        const id = typeof idxOrId === 'string' ? idxOrId : t?.id;
+        if (!id || t?.isOffline || !isClosed(id)) return origPlay.apply(this, arguments);
+
+        // Next/previous or end-of-song: pass over locked songs without interrupting.
+        if (_skipDir && typeof idxOrId === 'number') {
+            for (let i = idxOrId + _skipDir; i >= 0 && i < q.length; i += _skipDir) {
+                if (!isClosed(q[i].id)) {
+                    note('🔒 Skipped locked songs');
+                    try { updateQueueActiveState(i); } catch (_) {}
+                    return origPlay.call(this, i);
+                }
+            }
+            note('🔒 The remaining songs are locked');
+            return Promise.resolve();
+        }
+        // Picked directly: ask for the password, then play it.
+        askPassword(lockOf(id)).then(ok => {
+            if (!ok) return;
+            const sameSpot = typeof idxOrId === 'number' && queue[idxOrId]?.id === id;
+            window.play(sameSpot ? idxOrId : id);
+        });
+        return Promise.resolve();
+    };
+    const origSkip = window.skip;
+    window.skip = function (direction) {
+        _skipDir = direction < 0 ? -1 : 1;
+        try { return origSkip.apply(this, arguments); }
+        finally { _skipDir = 0; }
+    };
+}
+
+function boot() {
+    reindex();
+    paintRows();
+    hookPlayback();
+    const origToggle = window.toggleMetadataEditing;
+    window.toggleMetadataEditing = function () { origToggle.apply(this, arguments); applyButtons(); };
+    const ls = document.getElementById('library-screen');
+    if (ls) new MutationObserver(applyButtons).observe(ls, { attributes: true, attributeFilter: ['class'], childList: true, subtree: true });
+    refresh();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    setInterval(() => { if (!document.hidden) refresh(); }, 2 * 60 * 1000);
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
